@@ -7,12 +7,16 @@
  *   node scripts/lr-fixture.js list
  *   node scripts/lr-fixture.js <scenario>          create a queued job + outbox event
  *   node scripts/lr-fixture.js status <job_public_id>
+ *   node scripts/lr-fixture.js redeliver             send every waiting (pending) event now —
+ *                                                    e.g. right after "Listen for test event" in n8n
  *
  * Run it with the same environment as the Strapi server (same database). The running server's
  * dispatcher then delivers the event to n8n within LONGRAK_OUTBOX_POLL_MS. This process loads
  * Strapi without HTTP and with its own dispatcher off.
  */
 const path = require('node:path');
+// same env as the server (server/.env); real environment variables still win
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 async function main() {
   const [cmd, arg] = process.argv.slice(2);
@@ -25,7 +29,7 @@ async function main() {
     console.error('Refusing: fixtures are synthetic-demo only. Set AI_PROVIDER=mock (server env) first.');
     return 2;
   }
-  if (cmd !== 'status' && !SCENARIOS[cmd]) {
+  if (!['status', 'redeliver'].includes(cmd) && !SCENARIOS[cmd]) {
     console.error(`Unknown scenario "${cmd}". Run: node scripts/lr-fixture.js list`);
     return 2;
   }
@@ -38,6 +42,12 @@ async function main() {
   strapi.log.level = 'error';
   const db = strapi.db.connection;
   try {
+    if (cmd === 'redeliver') {
+      // skip the backoff: the running server's dispatcher sends them within LONGRAK_OUTBOX_POLL_MS
+      const n = await db('lr_domain_outbox_events').where({ delivery_state: 'pending' }).update({ next_attempt_at: new Date(), dispatch_lock_until: null });
+      console.log(`${n} waiting event(s) will be sent within a few seconds.`);
+      return 0;
+    }
     if (cmd === 'status') {
       const job = await strapi.db.query('api::analysis-job.analysis-job').findOne({ where: { public_id: arg ?? '' } });
       if (!job) { console.error('job not found'); return 1; }
